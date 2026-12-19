@@ -345,6 +345,28 @@ pub enum EditCommand {
         edit: String,
     },
 
+    /// Export the cut list or timed subtitles without rendering
+    Export {
+        /// Edit document name
+        edit: String,
+
+        /// Format (defaults to the output extension, or JSON on stdout)
+        #[arg(long, value_enum)]
+        format: Option<EditFormat>,
+
+        /// Destination file (default: stdout)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Replace an existing output file
+        #[arg(long, requires = "output")]
+        force: bool,
+
+        /// Maximum words per SRT cue (default: one cue per transcript segment)
+        #[arg(long)]
+        max_words: Option<std::num::NonZeroUsize>,
+    },
+
     /// Show the operation history of an edit
     History {
         /// Edit document name
@@ -374,6 +396,13 @@ pub enum EditCommand {
         #[arg(long)]
         text: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum EditFormat {
+    Json,
+    Csv,
+    Srt,
 }
 
 #[derive(Args)]

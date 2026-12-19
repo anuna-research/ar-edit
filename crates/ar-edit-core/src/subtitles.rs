@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::Command;
 
@@ -59,16 +60,31 @@ pub fn generate_srt(
     resolved: &[ResolvedShot],
     project_dir: &Path,
 ) -> Result<String, SubtitleError> {
+    generate_srt_with_limit(resolved, project_dir, None)
+}
+
+/// Split long transcript segments on word boundaries, keeping source word timing.
+pub fn generate_srt_with_limit(
+    resolved: &[ResolvedShot],
+    project_dir: &Path,
+    max_words: Option<NonZeroUsize>,
+) -> Result<String, SubtitleError> {
     let mut transcripts: HashMap<String, Option<Transcript>> = HashMap::new();
     let mut cues: Vec<SubtitleCue> = Vec::new();
     let mut cue_index: u32 = 1;
     let mut timeline_offset_ms: u64 = 0;
 
     for shot in resolved {
-        let transcript = load_transcript_cached(project_dir, &shot.source, &mut transcripts);
+        let transcript = load_transcript_cached(project_dir, &shot.source, &mut transcripts)?;
 
         if let Some(ref transcript) = transcript {
-            let shot_cues = extract_shot_cues(transcript, shot, timeline_offset_ms, &mut cue_index);
+            let shot_cues = extract_shot_cues(
+                transcript,
+                shot,
+                timeline_offset_ms,
+                &mut cue_index,
+                max_words,
+            );
             cues.extend(shot_cues);
         }
 
@@ -88,37 +104,65 @@ fn extract_shot_cues(
     shot: &ResolvedShot,
     timeline_offset_ms: u64,
     cue_index: &mut u32,
+    max_words: Option<NonZeroUsize>,
 ) -> Vec<SubtitleCue> {
     let mut cues = Vec::new();
 
     // Determine word index range for Words-type shots, or find words by time
-    let word_groups = match &shot.range {
+    let mut word_groups = match &shot.range {
         ShotRange::Words { from, to } => {
             collect_word_groups_by_index(&transcript.segments, *from, *to)
         }
         _ => collect_word_groups_by_time(&transcript.segments, shot.start_ms, shot.end_ms),
     };
 
-    for group in &word_groups {
-        if group.words.is_empty() {
-            continue;
+    // Whisper can tokenize contractions and trailing punctuation separately.
+    // Join them before splitting so they never consume their own cue.
+    for group in &mut word_groups {
+        let mut joined: Vec<WordRef> = Vec::with_capacity(group.words.len());
+        for mut word in group.words.drain(..) {
+            let token = word.text.trim();
+            let punctuation = token.chars().all(|c| ",.!?;:…)]".contains(c));
+            let suffix = matches!(
+                token,
+                "'s" | "'d" | "'m" | "'ll" | "'re" | "'ve" | "'t" | "n't"
+            );
+            if punctuation || suffix {
+                if let Some(prev) = joined.last_mut() {
+                    prev.text.push_str(token);
+                    prev.end_ms = prev.end_ms.max(word.end_ms);
+                }
+                // A leading comma or suffix belongs to a word before the cut.
+                continue;
+            }
+            word.text = token.to_owned();
+            joined.push(word);
         }
+        group.words = joined;
+    }
 
-        let first = &group.words[0];
-        let last = &group.words[group.words.len() - 1];
+    let limit = max_words.map_or(usize::MAX, NonZeroUsize::get);
+    for words in word_groups
+        .iter()
+        .flat_map(|group| group.words.chunks(limit))
+    {
+        let first = &words[0];
+        let last = &words[words.len() - 1];
 
         // Compute output timeline timing:
         // output_start = (word_source_start - shot_source_start) + timeline_offset
         let output_start = first.start_ms.saturating_sub(shot.start_ms) + timeline_offset_ms;
         let output_end = last.end_ms.saturating_sub(shot.start_ms) + timeline_offset_ms;
 
-        let text: String = group
-            .words
+        let text: String = words
             .iter()
             .map(|w| w.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
 
+        if output_end <= output_start {
+            continue;
+        }
         cues.push(SubtitleCue {
             index: *cue_index,
             start_ms: output_start,
@@ -267,13 +311,22 @@ fn load_transcript_cached<'a>(
     project_dir: &Path,
     source_id: &str,
     cache: &'a mut HashMap<String, Option<Transcript>>,
-) -> &'a Option<Transcript> {
-    cache.entry(source_id.to_string()).or_insert_with(|| {
-        let path = project_dir
-            .join("transcripts")
-            .join(format!("{source_id}.transcript.json"));
-        load_transcript(&path).ok()
-    })
+) -> Result<&'a Option<Transcript>, SubtitleError> {
+    use std::collections::hash_map::Entry;
+    match cache.entry(source_id.to_string()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let path = project_dir
+                .join("transcripts")
+                .join(format!("{source_id}.transcript.json"));
+            let transcript = match load_transcript(&path) {
+                Ok(t) => Some(t),
+                Err(SubtitleError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            Ok(entry.insert(transcript))
+        }
+    }
 }
 
 fn load_transcript(path: &Path) -> Result<Transcript, SubtitleError> {
@@ -534,7 +587,7 @@ Today we discuss climate\n";
         };
 
         let mut idx = 1;
-        let cues = extract_shot_cues(&t, &shot, 0, &mut idx);
+        let cues = extract_shot_cues(&t, &shot, 0, &mut idx, None);
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].index, 1);
         assert_eq!(cues[0].start_ms, 0);
@@ -561,7 +614,7 @@ Today we discuss climate\n";
 
         // Suppose this shot appears after 1200ms of previous content
         let mut idx = 2;
-        let cues = extract_shot_cues(&t, &shot, 1200, &mut idx);
+        let cues = extract_shot_cues(&t, &shot, 1200, &mut idx, None);
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].index, 2);
         // output_start = (5230 - 5230) + 1200 = 1200
@@ -588,7 +641,7 @@ Today we discuss climate\n";
         };
 
         let mut idx = 1;
-        let cues = extract_shot_cues(&t, &shot, 0, &mut idx);
+        let cues = extract_shot_cues(&t, &shot, 0, &mut idx, None);
         // Two cues: one per segment
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].text, "Welcome to the interview");
@@ -619,7 +672,7 @@ Today we discuss climate\n";
         };
 
         let mut idx = 1;
-        let cues = extract_shot_cues(&t, &shot, 0, &mut idx);
+        let cues = extract_shot_cues(&t, &shot, 0, &mut idx, None);
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].text, "Welcome to the interview");
         assert_eq!(cues[1].text, "Today we discuss climate");

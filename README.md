@@ -65,6 +65,11 @@ ar-edit edit add-segment rough-cut --source src-002 --from-scene 0 --to-scene 2
 ar-edit edit show rough-cut
 ar-edit validate rough-cut
 
+# Export without rendering
+ar-edit edit export rough-cut -o shots.csv
+ar-edit edit export rough-cut -o timeline.json
+ar-edit edit export rough-cut -o captions.srt --max-words 7
+
 # Review
 ar-edit play rough-cut --overlay
 ar-edit undo rough-cut
@@ -93,6 +98,24 @@ ar-edit share                 # prints a pairing phrase, e.g. 7-saturn-pioneer
 ar-edit pair 7-saturn-pioneer # join from another machine
 ar-edit session status        # session + sync status
 ```
+
+### Cut lists and subtitle files
+
+`ar-edit edit export <edit>` resolves time, word and scene ranges in playback
+order. It prints a JSON array by default. Use `-o` to infer the format from
+the filename or `--format json|csv|srt` to choose it explicitly. Existing
+files are protected unless you pass `--force`. Use `--dry-run` to check the
+export without writing it.
+
+JSON and CSV include the shot and source IDs, project path, original filename,
+notes, and source and timeline in/out points in milliseconds. Each out point
+is exclusive. CSV combines multiple notes in a single multiline field. The
+export works with offline media when the necessary project data is available.
+
+SRT uses the same word timings as embedded subtitles. `--max-words N` breaks up
+long segments at word boundaries. Shots without transcripts still contribute
+their duration to the timeline. Check the draft against the final audio,
+especially if you replace dialogue or add cutaways after export.
 
 ### Realtime collaboration (experimental)
 

@@ -16,6 +16,7 @@ pub mod render;
 pub mod resolve;
 pub mod schema;
 pub mod search;
+pub mod shotlist;
 pub mod subtitles;
 pub mod transcript;
 pub mod transcript_ops;

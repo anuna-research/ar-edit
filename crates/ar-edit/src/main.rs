@@ -1,4 +1,5 @@
 mod cli;
+mod edit_export;
 #[cfg(feature = "tui")]
 mod tui;
 
@@ -508,6 +509,13 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
                 Ok(())
             }
             EditCommand::Show { edit } => cmd_show(cli, edit),
+            EditCommand::Export {
+                edit,
+                format,
+                output,
+                force,
+                max_words,
+            } => edit_export::run(cli, edit, *format, output.as_deref(), *force, *max_words),
             EditCommand::History { edit } => cmd_history(cli, edit),
             EditCommand::FromTranscript { file, output } => {
                 cmd_from_transcript(cli, file, output.as_deref())
